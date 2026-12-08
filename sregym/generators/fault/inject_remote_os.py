@@ -147,13 +147,18 @@ class RemoteOSFaultInjector(FaultInjector):
         if not worker_info:
             print(f"No remote worker info available for {node_name}")
             return ""
-        # Match node name to inventory host (inventory keys are IPs/hostnames)
-        for host, user in worker_info.items():
+        host = self._inventory_host(node_name, worker_info)
+        return self._ssh_exec(host, worker_info[host], f"sudo sh -c {shlex.quote(command)}")
+
+    def _inventory_host(self, node_name: str, worker_info: dict) -> str:
+        """Find a node's inventory host by name, or else by asking each worker for its hostname."""
+        for host in worker_info:
             if node_name in host or host in node_name:
-                return self._ssh_exec(host, user, f"sudo sh -c {shlex.quote(command)}")
-        # Fallback: use first worker
-        host, user = next(iter(worker_info.items()))
-        return self._ssh_exec(host, user, f"sudo sh -c {shlex.quote(command)}")
+                return host
+        for host, user in worker_info.items():
+            if self._ssh_exec(host, user, "hostname").strip().lower() == node_name.lower():
+                return host
+        raise RuntimeError(f"No inventory worker has hostname {node_name!r}: {sorted(worker_info)}")
 
     def _wait_for_worker_nodes(self, target_status="NotReady", timeout=NODE_NOT_READY_TIMEOUT):
         """Wait for the workers present at the start of the readiness check."""

@@ -188,3 +188,46 @@ def test_worker_discovery_failure_is_not_a_successful_empty_cluster(polling_cloc
     injector._get_node_items = Mock(return_value=None)
     with pytest.raises(RuntimeError, match="worker nodes"):
         injector._wait_for_worker_nodes("Ready", timeout=1)
+
+
+# Inventory host -> the hostname that host reports.
+PUBLIC_DNS_INVENTORY = {
+    "ec2-3-1-1-1.compute-1.amazonaws.com": "ip-172-31-35-11",
+    "ec2-3-2-2-2.compute-1.amazonaws.com": "ip-172-31-40-101",
+}
+
+
+def _ssh_injector(hostnames):
+    injector = object.__new__(RemoteOSFaultInjector)
+    injector.worker_info = dict.fromkeys(hostnames, "ubuntu")
+    calls = []
+
+    def ssh(host, user, command):
+        calls.append((host, command))
+        return f"{hostnames[host]}\n" if command == "hostname" else "ok"
+
+    injector._ssh_exec = ssh
+    return injector, calls
+
+
+def test_node_exec_finds_the_node_by_hostname_when_inventory_names_differ():
+    injector, calls = _ssh_injector(PUBLIC_DNS_INVENTORY)
+
+    assert injector._node_exec("ip-172-31-40-101", "true") == "ok"
+    assert calls[-1] == ("ec2-3-2-2-2.compute-1.amazonaws.com", "sudo sh -c true")
+
+
+def test_node_exec_uses_a_matching_inventory_name_without_asking_for_hostnames():
+    injector, calls = _ssh_injector({"node-1.cluster": "node-1", "node-2.cluster": "node-2"})
+
+    injector._node_exec("node-2", "true")
+
+    assert calls == [("node-2.cluster", "sudo sh -c true")]
+
+
+def test_node_exec_refuses_an_unknown_node_instead_of_using_the_first_worker():
+    injector, calls = _ssh_injector(PUBLIC_DNS_INVENTORY)
+
+    with pytest.raises(RuntimeError, match="ip-172-31-99-9"):
+        injector._node_exec("ip-172-31-99-9", "true")
+    assert all(command == "hostname" for _, command in calls)
