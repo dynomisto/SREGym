@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from sregym.generators.fault.inject_remote_os import RemoteOSFaultInjector
+from sregym.generators.fault.inject_remote_os import RemoteOSFaultInjector, UnknownNodeError
 
 
 class FakeKubectl:
@@ -228,6 +228,31 @@ def test_node_exec_uses_a_matching_inventory_name_without_asking_for_hostnames()
 def test_node_exec_refuses_an_unknown_node_instead_of_using_the_first_worker():
     injector, calls = _ssh_injector(PUBLIC_DNS_INVENTORY)
 
-    with pytest.raises(RuntimeError, match="ip-172-31-99-9"):
+    with pytest.raises(UnknownNodeError, match="ip-172-31-99-9"):
         injector._node_exec("ip-172-31-99-9", "true")
     assert all(command == "hostname" for _, command in calls)
+
+
+def _remote_cluster(injector, node_names):
+    injector._check_is_kind = Mock(return_value=False)
+    injector._check_remote_host = Mock(return_value=True)
+    injector._get_worker_node_names = Mock(return_value=node_names)
+    injector._wait_for_single_node = Mock()
+
+
+def test_leftover_cleanup_skips_a_node_no_inventory_worker_matches():
+    injector, calls = _ssh_injector(PUBLIC_DNS_INVENTORY)
+    _remote_cluster(injector, ["ip-172-31-99-9", "ip-172-31-40-101"])
+
+    injector.recover_disk_pressure_all()
+
+    recovered = [host for host, command in calls if command != "hostname"]
+    assert recovered == ["ec2-3-2-2-2.compute-1.amazonaws.com"]
+
+
+def test_recovering_one_unknown_node_still_fails():
+    injector, _ = _ssh_injector(PUBLIC_DNS_INVENTORY)
+    _remote_cluster(injector, ["ip-172-31-99-9"])
+
+    with pytest.raises(UnknownNodeError):
+        injector.recover_disk_pressure("ip-172-31-99-9")

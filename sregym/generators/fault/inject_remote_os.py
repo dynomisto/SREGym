@@ -20,6 +20,10 @@ NODE_NOT_READY_TIMEOUT = 120  # seconds
 NODE_NOT_READY_POLL_INTERVAL = 5  # seconds
 
 
+class UnknownNodeError(RuntimeError):
+    """No inventory worker matches a Kubernetes node."""
+
+
 class RemoteOSFaultInjector(FaultInjector):
     def __init__(self):
         self.kubectl = KubeCtl()
@@ -158,7 +162,7 @@ class RemoteOSFaultInjector(FaultInjector):
         for host, user in worker_info.items():
             if self._ssh_exec(host, user, "hostname").strip().lower() == node_name.lower():
                 return host
-        raise RuntimeError(f"No inventory worker has hostname {node_name!r}: {sorted(worker_info)}")
+        raise UnknownNodeError(f"No inventory worker has hostname {node_name!r}: {sorted(worker_info)}")
 
     def _wait_for_worker_nodes(self, target_status="NotReady", timeout=NODE_NOT_READY_TIMEOUT):
         """Wait for the workers present at the start of the readiness check."""
@@ -331,7 +335,10 @@ class RemoteOSFaultInjector(FaultInjector):
                 return
             nodes = self._get_worker_node_names()
         for node_name in nodes:
-            self.recover_disk_pressure(node_name)
+            try:
+                self.recover_disk_pressure(node_name)
+            except UnknownNodeError as e:
+                print(f"Skipping disk-pressure cleanup on {node_name}: {e}")
 
     def recover_clock_drift(self):
         """Detect leftover clock-drift injector/restore pods from interrupted
